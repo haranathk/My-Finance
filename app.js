@@ -347,6 +347,24 @@
     return arr;
   }
 
+  const PINNED_SUBCATS = [
+    "credit card",
+    "internal transfer",
+    "ipo",
+    "shares / trading",
+    "fixed deposit",
+  ];
+
+  function sortSubcategoryList(subcats) {
+    const arr = Array.from(subcats).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+    const pinned = [];
+    PINNED_SUBCATS.forEach((target) => {
+      const idx = arr.findIndex((s) => s.toLowerCase() === target);
+      if (idx >= 0) pinned.push(arr.splice(idx, 1)[0]);
+    });
+    return pinned.concat(arr);
+  }
+
   // Returns valid options for targetField ("bank" | "cat" | "subcat") constrained
   // by the currently selected values in the OTHER two fields of `filters`.
   function facetOptionsFor(filters, targetField) {
@@ -367,7 +385,9 @@
       }
       set.add(val);
     });
-    return targetField === "cat" ? sortCategoryList(set) : Array.from(set).sort();
+    if (targetField === "cat") return sortCategoryList(set);
+    if (targetField === "subcat") return sortSubcategoryList(set);
+    return Array.from(set).sort();
   }
 
   // Keeps the 3 connected filters mutually valid whenever one filter changes.
