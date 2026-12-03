@@ -62,11 +62,15 @@
   const state = {
     txns: [],
     activeTab: "dashboard",
-    dashboard: { periodType: "monthly", anchor: new Date() },
+    dashboard: {
+      periodType: "monthly",
+      anchor: new Date(),
+      filters: { bank: [], cat: [], subcat: [] },
+    },
     rentals: { year: new Date().getFullYear() },
     txnSearch: "",
     txnFilters: {
-      bank: "", cat: "", subcat: "",
+      bank: [], cat: [], subcat: [],
       dateFrom: "", dateTo: "",
       creditMin: "", creditMax: "", debitMin: "", debitMax: "", amountMin: "", amountMax: "",
       kind: "", // "" | "credit" | "debit" — used by dashboard drill-down to show only one side
@@ -254,7 +258,7 @@
 
   function drillToTransactions(opts) {
     const { start, end, label: periodLabel } = getPeriodRange();
-    let list = txnsInRange(start, end);
+    let list = getDashboardFilteredTxns(start, end);
     if (opts.bank) list = list.filter((t) => (t.bank || "").trim() === opts.bank);
     if (opts.cat === "Other" && opts.other) {
       const others = opts.other.split("|");
@@ -335,6 +339,121 @@
     });
   }
 
+  // ---------- Shared Multi-Select Filter Sheet ----------
+  function subcatOptionsFor(selectedCats) {
+    const cats = Array.isArray(selectedCats) ? selectedCats : (selectedCats ? [selectedCats] : []);
+    const lowerCats = cats.map((c) => c.trim().toLowerCase());
+    const set = new Set();
+    state.txns.forEach((t) => {
+      if (!t.subcat || !t.subcat.trim()) return;
+      if (lowerCats.length && !lowerCats.includes((t.cat || "").trim().toLowerCase())) return;
+      set.add(t.subcat.trim());
+    });
+    return Array.from(set).sort();
+  }
+
+  function pruneInvalidSubcats(filters) {
+    if (!filters.subcat.length) return;
+    const valid = new Set(subcatOptionsFor(filters.cat));
+    filters.subcat = filters.subcat.filter((s) => valid.has(s));
+  }
+
+  function applyFacetFilters(list, f) {
+    if (f.bank && f.bank.length) {
+      list = list.filter((t) => f.bank.includes((t.bank || "").trim()));
+    }
+    if (f.cat && f.cat.length) {
+      const lowerCats = f.cat.map((c) => c.toLowerCase());
+      list = list.filter((t) => lowerCats.includes((t.cat || "").trim().toLowerCase()));
+    }
+    if (f.subcat && f.subcat.length) {
+      list = list.filter((t) => f.subcat.includes((t.subcat || "").trim()));
+    }
+    return list;
+  }
+
+  function setMultiBtnLabel(btnId, selected, allLabel, pluralLabel) {
+    const btn = document.getElementById(btnId);
+    if (!btn) return;
+    const lbl = btn.querySelector(".lbl") || btn;
+    if (!selected || selected.length === 0) {
+      lbl.textContent = allLabel;
+      btn.classList.remove("active");
+    } else if (selected.length === 1) {
+      lbl.textContent = selected[0];
+      btn.classList.add("active");
+    } else {
+      lbl.textContent = `${pluralLabel} (${selected.length})`;
+      btn.classList.add("active");
+    }
+  }
+
+  function updateMultiFilterButtons(prefix, filters) {
+    setMultiBtnLabel(`${prefix}-bank`, filters.bank, "All Banks", "Banks");
+    setMultiBtnLabel(`${prefix}-cat`, filters.cat, "All Categories", "Categories");
+    setMultiBtnLabel(`${prefix}-subcat`, filters.subcat, "All Sub-categories", "Sub-cats");
+  }
+
+  function openMultiFilterSheet({ title, options, selected, onApply }) {
+    const overlay = document.getElementById("multi-filter-overlay");
+    const sheet = document.getElementById("multi-filter-sheet");
+    const draft = new Set(selected || []);
+
+    function renderOptions(query) {
+      const q = (query || "").trim().toLowerCase();
+      const filtered = q ? options.filter((o) => o.toLowerCase().includes(q)) : options;
+      const listEl = document.getElementById("multi-options-list");
+      if (!filtered.length) {
+        listEl.innerHTML = `<div class="empty-mini" style="padding:14px;">No matching options.</div>`;
+        return;
+      }
+      listEl.innerHTML = filtered.map((opt) => `
+        <label class="multi-option">
+          <input type="checkbox" value="${escapeHtml(opt)}" ${draft.has(opt) ? "checked" : ""}>
+          <span>${escapeHtml(opt)}</span>
+        </label>`).join("");
+      listEl.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+        cb.addEventListener("change", () => {
+          if (cb.checked) draft.add(cb.value);
+          else draft.delete(cb.value);
+        });
+      });
+    }
+
+    sheet.innerHTML = `
+      <div class="sheet-header">
+        <button type="button" data-action="clear-multi">Clear</button>
+        <div class="sheet-title">${escapeHtml(title)}</div>
+        <button type="button" class="save" data-action="apply-multi">Done</button>
+      </div>
+      <div class="sheet-body">
+        ${options.length > 8 ? `<input type="text" class="text-input multi-sheet-search" id="multi-search-input" placeholder="Search…">` : ""}
+        <div class="detail-list" id="multi-options-list" style="margin-top:0;"></div>
+      </div>`;
+
+    renderOptions("");
+    overlay.classList.remove("hidden");
+
+    const searchInput = document.getElementById("multi-search-input");
+    if (searchInput) {
+      searchInput.addEventListener("input", (e) => renderOptions(e.target.value));
+    }
+
+    sheet.querySelector('[data-action="clear-multi"]').addEventListener("click", () => {
+      draft.clear();
+      renderOptions(searchInput ? searchInput.value : "");
+    });
+    sheet.querySelector('[data-action="apply-multi"]').addEventListener("click", () => {
+      overlay.classList.add("hidden");
+      const ordered = options.filter((o) => draft.has(o));
+      onApply(ordered);
+    });
+  }
+
+  document.getElementById("multi-filter-overlay").addEventListener("click", (e) => {
+    if (e.target.id === "multi-filter-overlay") e.currentTarget.classList.add("hidden");
+  });
+
   // ================= DASHBOARD =================
   let expenseChart = null, incomeChart = null;
 
@@ -381,6 +500,51 @@
       return d >= start && d <= end;
     });
   }
+
+  function getDashboardFilteredTxns(start, end) {
+    return applyFacetFilters(txnsInRange(start, end), state.dashboard.filters);
+  }
+
+  function updateDashboardFilterUI() {
+    const f = state.dashboard.filters;
+    updateMultiFilterButtons("dash-filter", f);
+    const anyActive = !!(f.bank.length || f.cat.length || f.subcat.length);
+    const resetBtn = document.getElementById("btn-dash-reset-filters");
+    if (resetBtn) resetBtn.classList.toggle("hidden", !anyActive);
+  }
+
+  document.getElementById("dash-filter-bank").addEventListener("click", () => {
+    openMultiFilterSheet({
+      title: "Select Banks",
+      options: distinctValues("bank"),
+      selected: state.dashboard.filters.bank,
+      onApply: (vals) => { state.dashboard.filters.bank = vals; renderDashboard(); },
+    });
+  });
+  document.getElementById("dash-filter-cat").addEventListener("click", () => {
+    openMultiFilterSheet({
+      title: "Select Categories",
+      options: categoryOptionsSorted(),
+      selected: state.dashboard.filters.cat,
+      onApply: (vals) => {
+        state.dashboard.filters.cat = vals;
+        pruneInvalidSubcats(state.dashboard.filters);
+        renderDashboard();
+      },
+    });
+  });
+  document.getElementById("dash-filter-subcat").addEventListener("click", () => {
+    openMultiFilterSheet({
+      title: "Select Sub-categories",
+      options: subcatOptionsFor(state.dashboard.filters.cat),
+      selected: state.dashboard.filters.subcat,
+      onApply: (vals) => { state.dashboard.filters.subcat = vals; renderDashboard(); },
+    });
+  });
+  document.getElementById("btn-dash-reset-filters").addEventListener("click", () => {
+    state.dashboard.filters = { bank: [], cat: [], subcat: [] };
+    renderDashboard();
+  });
 
   function buildCategoryBreakdown(txns, field) {
     // field: 'debit' or 'credit'
@@ -456,30 +620,14 @@
   }
 
   function renderDashboard() {
+    updateDashboardFilterUI();
     const { start, end, label } = getPeriodRange();
     document.getElementById("period-label").textContent = label;
-    const inRange = txnsInRange(start, end);
+    const inRange = getDashboardFilteredTxns(start, end);
 
     const totalCredit = inRange.reduce((s, t) => s + (parseFloat(t.credit) || 0), 0);
     const totalDebit = inRange.reduce((s, t) => s + (parseFloat(t.debit) || 0), 0);
     const net = totalCredit - totalDebit;
-
-    // accounts (by bank)
-    const bankTotals = {};
-    inRange.forEach((t) => {
-      const b = t.bank && t.bank.trim() ? t.bank.trim() : "Cash";
-      bankTotals[b] = (bankTotals[b] || 0) + (parseFloat(t.credit) || 0) - (parseFloat(t.debit) || 0);
-    });
-    const bankEntries = Object.entries(bankTotals).sort((a, b) => b[1] - a[1]);
-    const accountsHtml = bankEntries.length ? `
-      <div class="section-label">Accounts</div>
-      <div class="accounts-row">
-        ${bankEntries.map(([bank, amt]) => `
-          <div class="account-card">
-            <div class="bank">🏦 ${escapeHtml(bank)}</div>
-            <div class="amt amt-click ${amt >= 0 ? "amt-pos" : "amt-neg"}" data-drill data-drill-bank="${escapeHtml(bank)}">${amt >= 0 ? "+" : "-"}${formatINR(amt)}</div>
-          </div>`).join("")}
-      </div>` : "";
 
     const summaryHtml = `
       <div class="summary-grid">
@@ -490,7 +638,7 @@
     `;
 
     const body = document.getElementById("dashboard-body");
-    body.innerHTML = accountsHtml + summaryHtml
+    body.innerHTML = summaryHtml
       + `<div class="section-label">Expense by category</div><div id="expense-donut-container"></div>`
       + `<div class="section-label">Income by category</div><div id="income-donut-container"></div>`;
 
@@ -643,29 +791,10 @@
     return cats;
   }
 
-  function subcatOptionsFor(selectedCat) {
-    const set = new Set();
-    state.txns.forEach((t) => {
-      if (!t.subcat || !t.subcat.trim()) return;
-      if (selectedCat && (t.cat || "").trim().toLowerCase() !== selectedCat.trim().toLowerCase()) return;
-      set.add(t.subcat.trim());
-    });
-    return Array.from(set).sort();
-  }
-
-  function populateTxnFilterSelects() {
-    function fillSelect(sel, options, allLabel, currentVal) {
-      sel.innerHTML = `<option value="">${allLabel}</option>` + options.map((o) => `<option value="${escapeHtml(o)}">${escapeHtml(o)}</option>`).join("");
-      sel.value = options.includes(currentVal) ? currentVal : "";
-    }
-    fillSelect(document.getElementById("filter-bank"), distinctValues("bank"), "All Banks", state.txnFilters.bank);
-    fillSelect(document.getElementById("filter-cat"), categoryOptionsSorted(), "All Categories", state.txnFilters.cat);
-    fillSelect(document.getElementById("filter-subcat"), subcatOptionsFor(state.txnFilters.cat), "All Sub-categories", state.txnFilters.subcat);
-  }
-
   function updateFilterControlsUI() {
+    updateMultiFilterButtons("filter", state.txnFilters);
     const f = state.txnFilters;
-    const anyActive = !!(f.bank || f.cat || f.subcat || f.dateFrom || f.dateTo ||
+    const anyActive = !!(f.bank.length || f.cat.length || f.subcat.length || f.dateFrom || f.dateTo ||
       f.creditMin || f.creditMax || f.debitMin || f.debitMax || f.amountMin || f.amountMax ||
       f.kind || state.txnSearch);
     const resetBtn = document.getElementById("btn-reset-filters");
@@ -675,15 +804,11 @@
   }
 
   function renderTransactions() {
-    populateTxnFilterSelects();
     updateFilterControlsUI();
 
     const q = state.txnSearch.trim().toLowerCase();
     const f = state.txnFilters;
-    let list = state.txns.slice();
-    if (f.bank) list = list.filter((t) => (t.bank || "").trim() === f.bank);
-    if (f.cat) list = list.filter((t) => (t.cat || "").trim().toLowerCase() === f.cat.toLowerCase());
-    if (f.subcat) list = list.filter((t) => (t.subcat || "").trim() === f.subcat);
+    let list = applyFacetFilters(state.txns.slice(), f);
     if (f.kind === "credit") list = list.filter((t) => (parseFloat(t.credit) || 0) > 0);
     if (f.kind === "debit") list = list.filter((t) => (parseFloat(t.debit) || 0) > 0);
     if (f.dateFrom) list = list.filter((t) => t.date >= f.dateFrom);
@@ -771,18 +896,33 @@
 
   document.getElementById("btn-add-txn").addEventListener("click", () => openTxnSheet(null));
 
-  document.getElementById("filter-bank").addEventListener("change", (e) => {
-    state.txnFilters.bank = e.target.value;
-    renderTransactions();
+  document.getElementById("filter-bank").addEventListener("click", () => {
+    openMultiFilterSheet({
+      title: "Select Banks",
+      options: distinctValues("bank"),
+      selected: state.txnFilters.bank,
+      onApply: (vals) => { state.txnFilters.bank = vals; renderTransactions(); },
+    });
   });
-  document.getElementById("filter-cat").addEventListener("change", (e) => {
-    state.txnFilters.cat = e.target.value;
-    state.txnFilters.subcat = ""; // subcat options depend on category, reset to avoid a stale/invalid selection
-    renderTransactions();
+  document.getElementById("filter-cat").addEventListener("click", () => {
+    openMultiFilterSheet({
+      title: "Select Categories",
+      options: categoryOptionsSorted(),
+      selected: state.txnFilters.cat,
+      onApply: (vals) => {
+        state.txnFilters.cat = vals;
+        pruneInvalidSubcats(state.txnFilters);
+        renderTransactions();
+      },
+    });
   });
-  document.getElementById("filter-subcat").addEventListener("change", (e) => {
-    state.txnFilters.subcat = e.target.value;
-    renderTransactions();
+  document.getElementById("filter-subcat").addEventListener("click", () => {
+    openMultiFilterSheet({
+      title: "Select Sub-categories",
+      options: subcatOptionsFor(state.txnFilters.cat),
+      selected: state.txnFilters.subcat,
+      onApply: (vals) => { state.txnFilters.subcat = vals; renderTransactions(); },
+    });
   });
 
   document.getElementById("txn-search").addEventListener("input", (e) => {
@@ -829,7 +969,7 @@
 
   function resetTxnFilters() {
     state.txnFilters = {
-      bank: "", cat: "", subcat: "",
+      bank: [], cat: [], subcat: [],
       dateFrom: "", dateTo: "",
       creditMin: "", creditMax: "", debitMin: "", debitMax: "", amountMin: "", amountMax: "",
       kind: "",
