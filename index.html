@@ -93,6 +93,25 @@
     flex:1; min-width:0; border:1px solid var(--border); background:var(--card); color:var(--text);
     border-radius:8px; padding:6px 4px; font-size:12px; font-family:inherit;
   }
+  .dash-filter-row{ padding-top:4px; }
+  .multi-filter-btn{
+    flex:1; min-width:0; border:1px solid var(--border); background:var(--card); color:var(--text);
+    border-radius:8px; padding:6px 8px; font-size:12px; font-family:inherit; cursor:pointer;
+    display:flex; align-items:center; justify-content:space-between; gap:4px; text-align:left;
+  }
+  .multi-filter-btn .lbl{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .multi-filter-btn::after{ content:"▾"; font-size:10px; color:var(--secondary); flex-shrink:0; }
+  .multi-filter-btn.active{ background:rgba(16,185,129,0.12); border-color:var(--green); color:var(--green); font-weight:600; }
+  .multi-filter-btn.active::after{ color:var(--green); }
+
+  .multi-sheet-search{ margin-bottom:12px; }
+  .multi-option{
+    display:flex; align-items:center; gap:12px; padding:12px 14px;
+    border-bottom:0.5px solid var(--border); font-size:15px; cursor:pointer;
+  }
+  .multi-option:last-child{ border-bottom:none; }
+  .multi-option input[type="checkbox"]{ width:18px; height:18px; accent-color:var(--green); flex-shrink:0; margin:0; }
+  .multi-option span{ flex:1; min-width:0; word-break:break-word; }
   .range-filter-row{ display:flex; align-items:center; gap:6px; padding:0 16px 10px; flex-wrap:wrap; }
   .range-inputs{ display:flex; align-items:center; gap:6px; flex:1; min-width:150px; }
   .range-inputs.hidden{ display:none; }
@@ -274,6 +293,12 @@
         <div class="nav-label" id="period-label"></div>
         <button id="period-next">›</button>
       </div>
+      <div class="filter-select-row dash-filter-row">
+        <button type="button" class="multi-filter-btn" id="dash-filter-bank"><span class="lbl">All Banks</span></button>
+        <button type="button" class="multi-filter-btn" id="dash-filter-cat"><span class="lbl">All Categories</span></button>
+        <button type="button" class="multi-filter-btn" id="dash-filter-subcat"><span class="lbl">All Sub-categories</span></button>
+        <button type="button" id="btn-dash-reset-filters" class="reset-filters-btn hidden">Reset</button>
+      </div>
     </div>
     <div class="screen-body" id="dashboard-body"></div>
   </div>
@@ -294,9 +319,9 @@
         </select>
       </div>
       <div class="filter-select-row">
-        <select id="filter-bank"><option value="">All Banks</option></select>
-        <select id="filter-cat"><option value="">All Categories</option></select>
-        <select id="filter-subcat"><option value="">All Sub-categories</option></select>
+        <button type="button" class="multi-filter-btn" id="filter-bank"><span class="lbl">All Banks</span></button>
+        <button type="button" class="multi-filter-btn" id="filter-cat"><span class="lbl">All Categories</span></button>
+        <button type="button" class="multi-filter-btn" id="filter-subcat"><span class="lbl">All Sub-categories</span></button>
       </div>
       <div class="range-filter-row">
         <div id="range-inputs-wrap" class="range-inputs hidden"></div>
@@ -396,6 +421,9 @@
 </div>
 <div class="sheet-overlay hidden" id="txn-detail-overlay">
   <div class="sheet" id="txn-detail-sheet"></div>
+</div>
+<div class="sheet-overlay hidden" id="multi-filter-overlay">
+  <div class="sheet" id="multi-filter-sheet"></div>
 </div>
 <div class="sheet-overlay hidden" id="drive-setup-overlay">
   <div class="sheet" id="drive-setup-sheet">
