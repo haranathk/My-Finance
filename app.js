@@ -339,23 +339,51 @@
     });
   }
 
-  // ---------- Shared Multi-Select Filter Sheet ----------
-  function subcatOptionsFor(selectedCats) {
-    const cats = Array.isArray(selectedCats) ? selectedCats : (selectedCats ? [selectedCats] : []);
-    const lowerCats = cats.map((c) => c.trim().toLowerCase());
-    const set = new Set();
-    state.txns.forEach((t) => {
-      if (!t.subcat || !t.subcat.trim()) return;
-      if (lowerCats.length && !lowerCats.includes((t.cat || "").trim().toLowerCase())) return;
-      set.add(t.subcat.trim());
-    });
-    return Array.from(set).sort();
+  // ---------- Shared Multi-Select Filter Sheet (Connected within each screen) ----------
+  function sortCategoryList(cats) {
+    const arr = Array.from(cats).sort();
+    const idx = arr.findIndex((c) => c.toLowerCase() === "rents");
+    if (idx > 0) { const rents = arr.splice(idx, 1)[0]; arr.unshift(rents); }
+    return arr;
   }
 
-  function pruneInvalidSubcats(filters) {
-    if (!filters.subcat.length) return;
-    const valid = new Set(subcatOptionsFor(filters.cat));
-    filters.subcat = filters.subcat.filter((s) => valid.has(s));
+  // Returns valid options for targetField ("bank" | "cat" | "subcat") constrained
+  // by the currently selected values in the OTHER two fields of `filters`.
+  function facetOptionsFor(filters, targetField) {
+    const f = filters || { bank: [], cat: [], subcat: [] };
+    const lowerCats = (f.cat || []).map((c) => c.trim().toLowerCase());
+    const set = new Set();
+    state.txns.forEach((t) => {
+      const val = (t[targetField] || "").trim();
+      if (!val) return;
+      if (targetField !== "bank" && f.bank && f.bank.length) {
+        if (!f.bank.includes((t.bank || "").trim())) return;
+      }
+      if (targetField !== "cat" && lowerCats.length) {
+        if (!lowerCats.includes((t.cat || "").trim().toLowerCase())) return;
+      }
+      if (targetField !== "subcat" && f.subcat && f.subcat.length) {
+        if (!f.subcat.includes((t.subcat || "").trim())) return;
+      }
+      set.add(val);
+    });
+    return targetField === "cat" ? sortCategoryList(set) : Array.from(set).sort();
+  }
+
+  // Keeps the 3 connected filters mutually valid whenever one filter changes.
+  function pruneConnectedFilters(filters, changedField) {
+    const others = ["bank", "cat", "subcat"].filter((k) => k !== changedField);
+    others.forEach((field) => {
+      if (!filters[field].length) return;
+      const probe = { bank: [], cat: [], subcat: [], [changedField]: filters[changedField] };
+      const valid = new Set(facetOptionsFor(probe, field));
+      filters[field] = filters[field].filter((v) => valid.has(v));
+    });
+    others.forEach((field) => {
+      if (!filters[field].length) return;
+      const valid = new Set(facetOptionsFor(filters, field));
+      filters[field] = filters[field].filter((v) => valid.has(v));
+    });
   }
 
   function applyFacetFilters(list, f) {
@@ -397,25 +425,61 @@
   function openMultiFilterSheet({ title, options, selected, onApply }) {
     const overlay = document.getElementById("multi-filter-overlay");
     const sheet = document.getElementById("multi-filter-sheet");
-    const draft = new Set(selected || []);
+    // Empty `selected` means "All": pre-check All + every option so the user
+    // can easily uncheck just 1 or 2 items to exclude them.
+    const isAllSelected = !selected || selected.length === 0;
+    const draft = new Set(isAllSelected ? options : selected.filter((o) => options.includes(o)));
+
+    function syncAllCheckbox(scopeList) {
+      const allCb = document.getElementById("multi-all-cb");
+      if (!allCb) return;
+      const target = scopeList && scopeList.length ? scopeList : options;
+      const checkedCount = target.filter((o) => draft.has(o)).length;
+      allCb.checked = target.length > 0 && checkedCount === target.length;
+      allCb.indeterminate = checkedCount > 0 && checkedCount < target.length;
+    }
 
     function renderOptions(query) {
       const q = (query || "").trim().toLowerCase();
       const filtered = q ? options.filter((o) => o.toLowerCase().includes(q)) : options;
       const listEl = document.getElementById("multi-options-list");
+      if (!options.length) {
+        listEl.innerHTML = `<div class="empty-mini" style="padding:14px;">No options available.</div>`;
+        return;
+      }
       if (!filtered.length) {
         listEl.innerHTML = `<div class="empty-mini" style="padding:14px;">No matching options.</div>`;
         return;
       }
-      listEl.innerHTML = filtered.map((opt) => `
+      const allRowHtml = `
+        <label class="multi-option multi-option-all">
+          <input type="checkbox" id="multi-all-cb">
+          <span>All</span>
+        </label>`;
+      const itemsHtml = filtered.map((opt) => `
         <label class="multi-option">
-          <input type="checkbox" value="${escapeHtml(opt)}" ${draft.has(opt) ? "checked" : ""}>
+          <input type="checkbox" data-opt-cb value="${escapeHtml(opt)}" ${draft.has(opt) ? "checked" : ""}>
           <span>${escapeHtml(opt)}</span>
         </label>`).join("");
-      listEl.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+      listEl.innerHTML = allRowHtml + itemsHtml;
+
+      const allCb = document.getElementById("multi-all-cb");
+      syncAllCheckbox(filtered);
+
+      allCb.addEventListener("change", () => {
+        if (allCb.checked) filtered.forEach((o) => draft.add(o));
+        else filtered.forEach((o) => draft.delete(o));
+        listEl.querySelectorAll("input[data-opt-cb]").forEach((cb) => {
+          cb.checked = draft.has(cb.value);
+        });
+        syncAllCheckbox(filtered);
+      });
+
+      listEl.querySelectorAll("input[data-opt-cb]").forEach((cb) => {
         cb.addEventListener("change", () => {
           if (cb.checked) draft.add(cb.value);
           else draft.delete(cb.value);
+          syncAllCheckbox(filtered);
         });
       });
     }
@@ -445,8 +509,13 @@
     });
     sheet.querySelector('[data-action="apply-multi"]').addEventListener("click", () => {
       overlay.classList.add("hidden");
-      const ordered = options.filter((o) => draft.has(o));
-      onApply(ordered);
+      // If everything (or nothing) is checked, normalize to [] ("All")
+      if (draft.size === 0 || draft.size === options.length) {
+        onApply([]);
+      } else {
+        const ordered = options.filter((o) => draft.has(o));
+        onApply(ordered);
+      }
     });
   }
 
@@ -516,19 +585,23 @@
   document.getElementById("dash-filter-bank").addEventListener("click", () => {
     openMultiFilterSheet({
       title: "Select Banks",
-      options: distinctValues("bank"),
+      options: facetOptionsFor(state.dashboard.filters, "bank"),
       selected: state.dashboard.filters.bank,
-      onApply: (vals) => { state.dashboard.filters.bank = vals; renderDashboard(); },
+      onApply: (vals) => {
+        state.dashboard.filters.bank = vals;
+        pruneConnectedFilters(state.dashboard.filters, "bank");
+        renderDashboard();
+      },
     });
   });
   document.getElementById("dash-filter-cat").addEventListener("click", () => {
     openMultiFilterSheet({
       title: "Select Categories",
-      options: categoryOptionsSorted(),
+      options: facetOptionsFor(state.dashboard.filters, "cat"),
       selected: state.dashboard.filters.cat,
       onApply: (vals) => {
         state.dashboard.filters.cat = vals;
-        pruneInvalidSubcats(state.dashboard.filters);
+        pruneConnectedFilters(state.dashboard.filters, "cat");
         renderDashboard();
       },
     });
@@ -536,9 +609,13 @@
   document.getElementById("dash-filter-subcat").addEventListener("click", () => {
     openMultiFilterSheet({
       title: "Select Sub-categories",
-      options: subcatOptionsFor(state.dashboard.filters.cat),
+      options: facetOptionsFor(state.dashboard.filters, "subcat"),
       selected: state.dashboard.filters.subcat,
-      onApply: (vals) => { state.dashboard.filters.subcat = vals; renderDashboard(); },
+      onApply: (vals) => {
+        state.dashboard.filters.subcat = vals;
+        pruneConnectedFilters(state.dashboard.filters, "subcat");
+        renderDashboard();
+      },
     });
   });
   document.getElementById("btn-dash-reset-filters").addEventListener("click", () => {
@@ -899,19 +976,23 @@
   document.getElementById("filter-bank").addEventListener("click", () => {
     openMultiFilterSheet({
       title: "Select Banks",
-      options: distinctValues("bank"),
+      options: facetOptionsFor(state.txnFilters, "bank"),
       selected: state.txnFilters.bank,
-      onApply: (vals) => { state.txnFilters.bank = vals; renderTransactions(); },
+      onApply: (vals) => {
+        state.txnFilters.bank = vals;
+        pruneConnectedFilters(state.txnFilters, "bank");
+        renderTransactions();
+      },
     });
   });
   document.getElementById("filter-cat").addEventListener("click", () => {
     openMultiFilterSheet({
       title: "Select Categories",
-      options: categoryOptionsSorted(),
+      options: facetOptionsFor(state.txnFilters, "cat"),
       selected: state.txnFilters.cat,
       onApply: (vals) => {
         state.txnFilters.cat = vals;
-        pruneInvalidSubcats(state.txnFilters);
+        pruneConnectedFilters(state.txnFilters, "cat");
         renderTransactions();
       },
     });
@@ -919,9 +1000,13 @@
   document.getElementById("filter-subcat").addEventListener("click", () => {
     openMultiFilterSheet({
       title: "Select Sub-categories",
-      options: subcatOptionsFor(state.txnFilters.cat),
+      options: facetOptionsFor(state.txnFilters, "subcat"),
       selected: state.txnFilters.subcat,
-      onApply: (vals) => { state.txnFilters.subcat = vals; renderTransactions(); },
+      onApply: (vals) => {
+        state.txnFilters.subcat = vals;
+        pruneConnectedFilters(state.txnFilters, "subcat");
+        renderTransactions();
+      },
     });
   });
 
