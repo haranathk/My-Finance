@@ -65,12 +65,12 @@
     dashboard: {
       periodType: "monthly",
       anchor: new Date(),
-      filters: { bank: [], cat: [], subcat: [] },
+      filters: { bank: [], cat: [], subcat: { mode: "all", includeSpecial: [] } },
     },
     rentals: { year: new Date().getFullYear() },
     txnSearch: "",
     txnFilters: {
-      bank: [], cat: [], subcat: [],
+      bank: [], cat: [], subcat: { mode: "all", includeSpecial: [] },
       dateFrom: "", dateTo: "",
       creditMin: "", creditMax: "", debitMin: "", debitMax: "", amountMin: "", amountMax: "",
       kind: "", // "" | "credit" | "debit" — used by dashboard drill-down to show only one side
@@ -355,6 +355,20 @@
     "fixed deposit",
   ];
 
+  function defaultSubcatFilter() {
+    return { mode: "all", includeSpecial: [] };
+  }
+
+  function isSpecialSubcat(val) {
+    return PINNED_SUBCATS.includes((val || "").trim().toLowerCase());
+  }
+
+  function isSubcatFilterActive(subcat) {
+    if (!subcat) return false;
+    if (subcat.mode === "custom") return true;
+    return Array.isArray(subcat.includeSpecial) && subcat.includeSpecial.length > 0;
+  }
+
   function sortSubcategoryList(subcats) {
     const arr = Array.from(subcats).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
     const pinned = [];
@@ -368,8 +382,9 @@
   // Returns valid options for targetField ("bank" | "cat" | "subcat") constrained
   // by the currently selected values in the OTHER two fields of `filters`.
   function facetOptionsFor(filters, targetField) {
-    const f = filters || { bank: [], cat: [], subcat: [] };
+    const f = filters || { bank: [], cat: [], subcat: defaultSubcatFilter() };
     const lowerCats = (f.cat || []).map((c) => c.trim().toLowerCase());
+    const subFilter = f.subcat || defaultSubcatFilter();
     const set = new Set();
     state.txns.forEach((t) => {
       const val = (t[targetField] || "").trim();
@@ -380,8 +395,8 @@
       if (targetField !== "cat" && lowerCats.length) {
         if (!lowerCats.includes((t.cat || "").trim().toLowerCase())) return;
       }
-      if (targetField !== "subcat" && f.subcat && f.subcat.length) {
-        if (!f.subcat.includes((t.subcat || "").trim())) return;
+      if (targetField !== "subcat" && subFilter.mode === "custom" && subFilter.selected && subFilter.selected.length) {
+        if (!subFilter.selected.includes((t.subcat || "").trim())) return;
       }
       set.add(val);
     });
@@ -390,20 +405,44 @@
     return Array.from(set).sort();
   }
 
+  function pruneSubcatFilter(filters) {
+    const valid = new Set(facetOptionsFor(filters, "subcat"));
+    const sub = filters.subcat || defaultSubcatFilter();
+    if (sub.mode === "all") {
+      sub.includeSpecial = (sub.includeSpecial || []).filter((v) => valid.has(v));
+    } else {
+      sub.selected = (sub.selected || []).filter((v) => valid.has(v));
+      if (sub.selected.length === 0) {
+        filters.subcat = defaultSubcatFilter();
+      }
+    }
+  }
+
   // Keeps the 3 connected filters mutually valid whenever one filter changes.
   function pruneConnectedFilters(filters, changedField) {
-    const others = ["bank", "cat", "subcat"].filter((k) => k !== changedField);
-    others.forEach((field) => {
-      if (!filters[field].length) return;
-      const probe = { bank: [], cat: [], subcat: [], [changedField]: filters[changedField] };
-      const valid = new Set(facetOptionsFor(probe, field));
-      filters[field] = filters[field].filter((v) => valid.has(v));
-    });
-    others.forEach((field) => {
-      if (!filters[field].length) return;
-      const valid = new Set(facetOptionsFor(filters, field));
-      filters[field] = filters[field].filter((v) => valid.has(v));
-    });
+    if (changedField === "bank" || changedField === "cat") {
+      const otherFacet = changedField === "bank" ? "cat" : "bank";
+      if (filters[otherFacet].length) {
+        const probe = {
+          bank: [],
+          cat: [],
+          subcat: defaultSubcatFilter(),
+          [changedField]: filters[changedField],
+        };
+        const validOther = new Set(facetOptionsFor(probe, otherFacet));
+        filters[otherFacet] = filters[otherFacet].filter((v) => validOther.has(v));
+      }
+      pruneSubcatFilter(filters);
+    } else if (changedField === "subcat") {
+      if (filters.subcat.mode === "custom" && filters.subcat.selected.length) {
+        ["bank", "cat"].forEach((field) => {
+          if (!filters[field].length) return;
+          const probe = { bank: [], cat: [], subcat: filters.subcat };
+          const valid = new Set(facetOptionsFor(probe, field));
+          filters[field] = filters[field].filter((v) => valid.has(v));
+        });
+      }
+    }
   }
 
   function applyFacetFilters(list, f) {
@@ -414,8 +453,17 @@
       const lowerCats = f.cat.map((c) => c.toLowerCase());
       list = list.filter((t) => lowerCats.includes((t.cat || "").trim().toLowerCase()));
     }
-    if (f.subcat && f.subcat.length) {
-      list = list.filter((t) => f.subcat.includes((t.subcat || "").trim()));
+    const subFilter = f.subcat || defaultSubcatFilter();
+    if (subFilter.mode === "custom") {
+      const allowed = new Set(subFilter.selected || []);
+      list = list.filter((t) => allowed.has((t.subcat || "").trim()));
+    } else {
+      const includedSpecial = new Set((subFilter.includeSpecial || []).map((s) => s.toLowerCase()));
+      list = list.filter((t) => {
+        const sub = (t.subcat || "").trim();
+        if (isSpecialSubcat(sub)) return includedSpecial.has(sub.toLowerCase());
+        return true;
+      });
     }
     return list;
   }
@@ -436,27 +484,77 @@
     }
   }
 
+  function updateSubcatBtnLabel(btnId, subFilter) {
+    const btn = document.getElementById(btnId);
+    if (!btn) return;
+    const lbl = btn.querySelector(".lbl") || btn;
+    const sub = subFilter || defaultSubcatFilter();
+    if (sub.mode === "custom") {
+      const sel = sub.selected || [];
+      if (sel.length === 0) {
+        lbl.textContent = "All Sub-categories";
+        btn.classList.remove("active");
+      } else if (sel.length === 1) {
+        lbl.textContent = sel[0];
+        btn.classList.add("active");
+      } else {
+        lbl.textContent = `Sub-cats (${sel.length})`;
+        btn.classList.add("active");
+      }
+    } else {
+      const inc = sub.includeSpecial || [];
+      if (inc.length === 0) {
+        lbl.textContent = "All Sub-categories";
+        btn.classList.remove("active");
+      } else if (inc.length === 1) {
+        lbl.textContent = `All + ${inc[0]}`;
+        btn.classList.add("active");
+      } else {
+        lbl.textContent = `All + ${inc.length}`;
+        btn.classList.add("active");
+      }
+    }
+  }
+
   function updateMultiFilterButtons(prefix, filters) {
     setMultiBtnLabel(`${prefix}-bank`, filters.bank, "All Banks", "Banks");
     setMultiBtnLabel(`${prefix}-cat`, filters.cat, "All Categories", "Categories");
-    setMultiBtnLabel(`${prefix}-subcat`, filters.subcat, "All Sub-categories", "Sub-cats");
+    updateSubcatBtnLabel(`${prefix}-subcat`, filters.subcat);
   }
 
-  function openMultiFilterSheet({ title, options, selected, onApply }) {
+  function openMultiFilterSheet({ title, options, selected, excludeSpecialOnAll, onApply }) {
     const overlay = document.getElementById("multi-filter-overlay");
     const sheet = document.getElementById("multi-filter-sheet");
-    // Empty `selected` means "All": pre-check All + every option so the user
-    // can easily uncheck just 1 or 2 items to exclude them.
-    const isAllSelected = !selected || selected.length === 0;
-    const draft = new Set(isAllSelected ? options : selected.filter((o) => options.includes(o)));
+    const draft = new Set();
+
+    if (excludeSpecialOnAll) {
+      const sub = selected || defaultSubcatFilter();
+      if (sub.mode === "all") {
+        const incLower = new Set((sub.includeSpecial || []).map((s) => s.toLowerCase()));
+        options.forEach((o) => {
+          if (isSpecialSubcat(o)) {
+            if (incLower.has(o.toLowerCase())) draft.add(o);
+          } else {
+            draft.add(o);
+          }
+        });
+      } else {
+        (sub.selected || []).forEach((o) => { if (options.includes(o)) draft.add(o); });
+      }
+    } else {
+      const isAllSelected = !selected || selected.length === 0;
+      (isAllSelected ? options : selected.filter((o) => options.includes(o))).forEach((o) => draft.add(o));
+    }
 
     function syncAllCheckbox(scopeList) {
       const allCb = document.getElementById("multi-all-cb");
       if (!allCb) return;
       const target = scopeList && scopeList.length ? scopeList : options;
-      const checkedCount = target.filter((o) => draft.has(o)).length;
-      allCb.checked = target.length > 0 && checkedCount === target.length;
-      allCb.indeterminate = checkedCount > 0 && checkedCount < target.length;
+      const regularTarget = excludeSpecialOnAll ? target.filter((o) => !isSpecialSubcat(o)) : target;
+      const checkScope = regularTarget.length > 0 ? regularTarget : target;
+      const checkedCount = checkScope.filter((o) => draft.has(o)).length;
+      allCb.checked = checkScope.length > 0 && checkedCount === checkScope.length;
+      allCb.indeterminate = checkedCount > 0 && checkedCount < checkScope.length;
     }
 
     function renderOptions(query) {
@@ -487,8 +585,14 @@
       syncAllCheckbox(filtered);
 
       allCb.addEventListener("change", () => {
-        if (allCb.checked) filtered.forEach((o) => draft.add(o));
-        else filtered.forEach((o) => draft.delete(o));
+        if (allCb.checked) {
+          filtered.forEach((o) => {
+            if (excludeSpecialOnAll && isSpecialSubcat(o)) draft.delete(o);
+            else draft.add(o);
+          });
+        } else {
+          filtered.forEach((o) => draft.delete(o));
+        }
         listEl.querySelectorAll("input[data-opt-cb]").forEach((cb) => {
           cb.checked = draft.has(cb.value);
         });
@@ -529,12 +633,29 @@
     });
     sheet.querySelector('[data-action="apply-multi"]').addEventListener("click", () => {
       overlay.classList.add("hidden");
-      // If everything (or nothing) is checked, normalize to [] ("All")
-      if (draft.size === 0 || draft.size === options.length) {
-        onApply([]);
+      if (excludeSpecialOnAll) {
+        const regularOpts = options.filter((o) => !isSpecialSubcat(o));
+        const specialOpts = options.filter((o) => isSpecialSubcat(o));
+        const checkedRegular = regularOpts.filter((o) => draft.has(o));
+        const checkedSpecial = specialOpts.filter((o) => draft.has(o));
+        if (draft.size === 0) {
+          onApply(defaultSubcatFilter());
+        } else if (regularOpts.length > 0 && checkedRegular.length === regularOpts.length) {
+          onApply({ mode: "all", includeSpecial: checkedSpecial });
+        } else if (regularOpts.length === 0 && checkedSpecial.length === specialOpts.length) {
+          onApply({ mode: "all", includeSpecial: checkedSpecial });
+        } else {
+          const ordered = options.filter((o) => draft.has(o));
+          onApply({ mode: "custom", selected: ordered });
+        }
       } else {
-        const ordered = options.filter((o) => draft.has(o));
-        onApply(ordered);
+        // If everything (or nothing) is checked, normalize to [] ("All")
+        if (draft.size === 0 || draft.size === options.length) {
+          onApply([]);
+        } else {
+          const ordered = options.filter((o) => draft.has(o));
+          onApply(ordered);
+        }
       }
     });
   }
@@ -597,7 +718,7 @@
   function updateDashboardFilterUI() {
     const f = state.dashboard.filters;
     updateMultiFilterButtons("dash-filter", f);
-    const anyActive = !!(f.bank.length || f.cat.length || f.subcat.length);
+    const anyActive = !!(f.bank.length || f.cat.length || isSubcatFilterActive(f.subcat));
     const resetBtn = document.getElementById("btn-dash-reset-filters");
     if (resetBtn) resetBtn.classList.toggle("hidden", !anyActive);
   }
@@ -631,15 +752,16 @@
       title: "Select Sub-categories",
       options: facetOptionsFor(state.dashboard.filters, "subcat"),
       selected: state.dashboard.filters.subcat,
-      onApply: (vals) => {
-        state.dashboard.filters.subcat = vals;
+      excludeSpecialOnAll: true,
+      onApply: (val) => {
+        state.dashboard.filters.subcat = val;
         pruneConnectedFilters(state.dashboard.filters, "subcat");
         renderDashboard();
       },
     });
   });
   document.getElementById("btn-dash-reset-filters").addEventListener("click", () => {
-    state.dashboard.filters = { bank: [], cat: [], subcat: [] };
+    state.dashboard.filters = { bank: [], cat: [], subcat: defaultSubcatFilter() };
     renderDashboard();
   });
 
@@ -891,7 +1013,7 @@
   function updateFilterControlsUI() {
     updateMultiFilterButtons("filter", state.txnFilters);
     const f = state.txnFilters;
-    const anyActive = !!(f.bank.length || f.cat.length || f.subcat.length || f.dateFrom || f.dateTo ||
+    const anyActive = !!(f.bank.length || f.cat.length || isSubcatFilterActive(f.subcat) || f.dateFrom || f.dateTo ||
       f.creditMin || f.creditMax || f.debitMin || f.debitMax || f.amountMin || f.amountMax ||
       f.kind || state.txnSearch);
     const resetBtn = document.getElementById("btn-reset-filters");
@@ -1022,8 +1144,9 @@
       title: "Select Sub-categories",
       options: facetOptionsFor(state.txnFilters, "subcat"),
       selected: state.txnFilters.subcat,
-      onApply: (vals) => {
-        state.txnFilters.subcat = vals;
+      excludeSpecialOnAll: true,
+      onApply: (val) => {
+        state.txnFilters.subcat = val;
         pruneConnectedFilters(state.txnFilters, "subcat");
         renderTransactions();
       },
@@ -1074,7 +1197,7 @@
 
   function resetTxnFilters() {
     state.txnFilters = {
-      bank: [], cat: [], subcat: [],
+      bank: [], cat: [], subcat: defaultSubcatFilter(),
       dateFrom: "", dateTo: "",
       creditMin: "", creditMax: "", debitMin: "", debitMax: "", amountMin: "", amountMax: "",
       kind: "",
